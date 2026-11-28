@@ -8,10 +8,46 @@
 
   const CATEGORIES = [
     'Materials', 'Subcontractors', 'Equipment rental', 'Payroll',
-    'Fuel', 'Vehicle', 'Insurance', 'Tools & equipment',
-    'Office & software', 'Advertising', 'Other',
+    'Fuel', 'Vehicle', 'Repairs & maintenance', 'Insurance', 'Tools & equipment',
+    'Office & software', 'Utilities & phone', 'Advertising', 'Professional fees',
+    'Licenses & permits', 'Travel', 'Meals', 'Interest', 'Other',
   ];
   const AUTO_BY_DEFAULT = new Set(['Materials', 'Subcontractors', 'Equipment rental', 'Payroll']);
+
+  // IRS Schedule C (sole proprietor / single-member LLC) expense lines, in form order.
+  const TAX_LINES = [
+    { id: '4', label: 'Line 4 — Cost of goods sold' },
+    { id: '8', label: 'Line 8 — Advertising' },
+    { id: '9', label: 'Line 9 — Car and truck expenses' },
+    { id: '11', label: 'Line 11 — Contract labor' },
+    { id: '13', label: 'Line 13 — Depreciation and section 179' },
+    { id: '15', label: 'Line 15 — Insurance (other than health)' },
+    { id: '16b', label: 'Line 16b — Interest (other)' },
+    { id: '17', label: 'Line 17 — Legal and professional services' },
+    { id: '18', label: 'Line 18 — Office expense' },
+    { id: '20a', label: 'Line 20a — Rent or lease (vehicles, machinery, equipment)' },
+    { id: '20b', label: 'Line 20b — Rent or lease (other business property)' },
+    { id: '21', label: 'Line 21 — Repairs and maintenance' },
+    { id: '22', label: 'Line 22 — Supplies' },
+    { id: '23', label: 'Line 23 — Taxes and licenses' },
+    { id: '24a', label: 'Line 24a — Travel' },
+    { id: '24b', label: 'Line 24b — Meals (generally 50% deductible)' },
+    { id: '25', label: 'Line 25 — Utilities' },
+    { id: '26', label: 'Line 26 — Wages' },
+    { id: '27a', label: 'Line 27a — Other expenses' },
+  ];
+  const DEFAULT_TAX_LINE = {
+    Materials: '22', Subcontractors: '11', 'Equipment rental': '20a', Payroll: '26', Fuel: '9', Vehicle: '9',
+    'Repairs & maintenance': '21', Insurance: '15', 'Tools & equipment': '22', 'Office & software': '18',
+    'Utilities & phone': '25', Advertising: '8', 'Professional fees': '17', 'Licenses & permits': '23',
+    Travel: '24a', Meals: '24b', Interest: '16b', Other: '27a',
+  };
+  const TAX_LINE_IDS = new Set(TAX_LINES.map((l) => l.id));
+
+  function taxLineFor(settings, category) {
+    const own = settings && settings.taxLines && settings.taxLines[category];
+    return TAX_LINE_IDS.has(own) ? own : DEFAULT_TAX_LINE[category] || '27a';
+  }
   const FAR_FUTURE = '9999-12-31';
   const EXCEL_SERIAL_MIN = 20000; // 1954
   const EXCEL_SERIAL_MAX = 80000; // 2119
@@ -109,7 +145,10 @@
   // ---------- state ----------
 
   function emptyState() {
-    return { version: 1, jobs: [], costs: [], settings: { businessName: '', allocate: 'price', lastBackup: '' }, lastImport: null };
+    return {
+      version: 1, jobs: [], costs: [], payments: [], log: [],
+      settings: { businessName: '', allocate: 'price', lastBackup: '', taxLines: {} }, lastImport: null,
+    };
   }
 
   function cleanJob(j) {
@@ -140,6 +179,26 @@
     };
   }
 
+  function cleanPayment(p) {
+    return {
+      id: String(p.id || makeId()),
+      jobId: String(p.jobId || ''),
+      date: parseDate(p.date) || '',
+      amount: Number.isInteger(p.amount) ? p.amount : 0,
+      note: String(p.note || ''),
+    };
+  }
+
+  function cleanLog(entry) {
+    return { t: String(entry.t || ''), action: String(entry.action || ''), kind: String(entry.kind || ''), summary: String(entry.summary || '') };
+  }
+
+  function cleanTaxLines(map) {
+    const out = {};
+    Object.keys(map || {}).forEach((cat) => { if (CATEGORIES.includes(cat) && TAX_LINE_IDS.has(map[cat])) out[cat] = map[cat]; });
+    return out;
+  }
+
   // Validates anything loaded from storage or a backup file.
   function normalizeState(raw) {
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.jobs) || !Array.isArray(raw.costs)) {
@@ -147,14 +206,18 @@
     }
     const base = emptyState();
     const s = raw.settings || {};
+    const objects = (list) => (Array.isArray(list) ? list.filter((x) => x && typeof x === 'object') : []);
     return {
       version: 1,
       jobs: raw.jobs.map(cleanJob).filter((j) => j.name),
       costs: raw.costs.map(cleanCost).filter((c) => c.date && c.amount !== 0),
+      payments: objects(raw.payments).map(cleanPayment).filter((p) => p.date && p.amount !== 0),
+      log: objects(raw.log).map(cleanLog),
       settings: {
         businessName: String(s.businessName || ''),
         allocate: s.allocate === 'even' ? 'even' : 'price',
         lastBackup: String(s.lastBackup || ''),
+        taxLines: cleanTaxLines(s.taxLines),
       },
       lastImport: raw.lastImport && Array.isArray(raw.lastImport.ids)
         ? { kind: String(raw.lastImport.kind), ids: raw.lastImport.ids.map(String) } : base.lastImport,
@@ -231,6 +294,7 @@
       const byCategory = {};
       items.forEach((it) => { byCategory[it.cost.category] = (byCategory[it.cost.category] || 0) + it.cents; });
       const overhead = shares[job.id] || 0;
+      const received = state.payments.filter((p) => p.jobId === job.id).reduce((sum, p) => sum + p.amount, 0);
       const profitBeforeOverhead = job.price - costs;
       const profit = profitBeforeOverhead - overhead;
       let status = 'even';
@@ -238,7 +302,7 @@
       else if (profit > 0) status = 'making';
       else if (profit < 0) status = 'losing';
       return {
-        job, items, costs, byCategory, overhead, profitBeforeOverhead, profit, status,
+        job, items, costs, byCategory, overhead, profitBeforeOverhead, profit, status, received, owed: job.price - received,
         margin: job.price > 0 ? profit / job.price : null,
       };
     });
@@ -247,10 +311,11 @@
   // ---------- profit & loss ----------
 
   function profitAndLoss(state, opts) {
-    const { from = '', to = '', includeOpen = true } = opts || {};
+    const { from = '', to = '', includeOpen = true, basis = 'job' } = opts || {};
+    const cash = basis === 'cash';
     const inRange = (d) => (!from || d >= from) && (!to || d <= to);
-    const counted = new Set(state.jobs.filter((j) => includeOpen || j.done).map((j) => j.id));
-    const revenue = state.jobs
+    const counted = new Set(state.jobs.filter((j) => cash || includeOpen || j.done).map((j) => j.id));
+    const revenue = cash ? cashRevenue(state, inRange) : state.jobs
       .filter((j) => counted.has(j.id) && inRange(recognitionDate(j)))
       .map((j) => ({ job: j, cents: j.price }))
       .sort((a, b) => recognitionDate(a.job).localeCompare(recognitionDate(b.job)));
@@ -271,12 +336,136 @@
     const totalJobCosts = sum(jobCostLines);
     const totalOverhead = sum(overheadLines);
     return {
-      from, to, revenue, totalRevenue,
+      basis, from, to, revenue, totalRevenue,
       jobCosts: jobCostLines, totalJobCosts,
       grossProfit: totalRevenue - totalJobCosts,
       overhead: overheadLines, totalOverhead,
       netProfit: totalRevenue - totalJobCosts - totalOverhead,
     };
+  }
+
+  // Money actually received in the period, one line per job.
+  function cashRevenue(state, inRange) {
+    const byJob = new Map();
+    state.payments.filter((p) => inRange(p.date)).forEach((p) => byJob.set(p.jobId, (byJob.get(p.jobId) || 0) + p.amount));
+    return [...byJob.entries()]
+      .map(([jobId, cents]) => ({ job: state.jobs.find((j) => j.id === jobId) || { id: jobId, name: '(deleted job)', start: '', end: '' }, cents }))
+      .sort((a, b) => recognitionDate(a.job).localeCompare(recognitionDate(b.job)));
+  }
+
+  // Schedule C worksheet: cash receipts and expenses grouped by tax line.
+  function taxSummary(state, opts) {
+    const { from = '', to = '' } = opts || {};
+    const inRange = (d) => (!from || d >= from) && (!to || d <= to);
+    const grossReceipts = state.payments.filter((p) => inRange(p.date)).reduce((sum, p) => sum + p.amount, 0);
+    const byLine = {};
+    state.costs.filter((c) => inRange(c.date)).forEach((c) => {
+      const id = taxLineFor(state.settings, c.category);
+      const entry = byLine[id] || (byLine[id] = { cents: 0, categories: [] });
+      entry.cents += c.amount;
+      if (!entry.categories.includes(c.category)) entry.categories.push(c.category);
+    });
+    const lines = TAX_LINES.filter((l) => byLine[l.id]).map((l) => ({ id: l.id, label: l.label, cents: byLine[l.id].cents, categories: byLine[l.id].categories }));
+    const totalExpenses = lines.reduce((sum, l) => sum + l.cents, 0);
+    return { from, to, grossReceipts, lines, totalExpenses, netProfit: grossReceipts - totalExpenses };
+  }
+
+  // ---------- change log ----------
+
+  const FIELDS = {
+    job: ['name', 'client', 'price', 'start', 'end', 'done', 'notes'],
+    cost: ['date', 'desc', 'who', 'amount', 'category', 'assign', 'photos'],
+    payment: ['date', 'amount', 'jobId', 'note'],
+  };
+  const FIELD_NAMES = { desc: 'description', who: 'employee', assign: 'applied to', jobId: 'job', start: 'start date', end: 'end date' };
+  const MONEY_FIELDS = new Set(['price', 'amount']);
+
+  function showField(field, value, label) {
+    if (MONEY_FIELDS.has(field)) return fmt(value);
+    if (field === 'photos') return `${value.length} photo${value.length === 1 ? '' : 's'}`;
+    if (field === 'done') return value ? 'finished' : 'in progress';
+    if (field === 'assign' || field === 'jobId') return label(value);
+    return value === '' || value == null ? '(blank)' : String(value);
+  }
+
+  // Describes what changed between two versions of a record ('' when nothing did).
+  function diffSummary(kind, before, after, label) {
+    const name = label || ((x) => x);
+    return FIELDS[kind]
+      .filter((f) => JSON.stringify(before[f]) !== JSON.stringify(after[f]))
+      .map((f) => `${FIELD_NAMES[f] || f} ${showField(f, before[f], name)} → ${showField(f, after[f], name)}`)
+      .join('; ');
+  }
+
+  function describe(kind, rec, label) {
+    const name = label || ((x) => x);
+    if (kind === 'job') return `Job "${rec.name}"`;
+    if (kind === 'payment') return `Payment ${fmt(rec.amount)} from ${name(rec.jobId)} on ${rec.date}`;
+    return `${rec.kind === 'payroll' ? 'Payroll' : 'Expense'} "${rec.desc || rec.who}" ${fmt(rec.amount)} on ${rec.date}`;
+  }
+
+  function makeLog(action, kind, summary, now) {
+    return { t: now || new Date().toISOString(), action, kind, summary };
+  }
+
+  // ---------- accountant export ----------
+
+  function slug(text) {
+    return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+  }
+
+  function photoFileName(cost, index) {
+    const what = slug(cost.desc || cost.who) || (cost.kind === 'payroll' ? 'payroll' : 'receipt');
+    return `${cost.date}_${(cost.amount / 100).toFixed(2)}_${what}_${index + 1}.jpg`;
+  }
+
+  // Builds the sheets (as rows of cells, money in dollars) and the receipt files for the accountant package.
+  function exportTables(state, opts) {
+    const { from = '', to = '' } = opts || {};
+    const inRange = (d) => (!from || d >= from) && (!to || d <= to);
+    const dollars = (c) => c / 100;
+    const jobName = (id) => (id === 'general' ? 'General expense' : (state.jobs.find((j) => j.id === id) || { name: '(deleted job)' }).name);
+    const appliedTo = (cost) => {
+      const r = resolveCost(cost, state.jobs);
+      return r.parts.length ? r.parts.map((p) => jobName(p.jobId)).join(' + ') : 'General expense';
+    };
+    const used = new Set();
+    const photos = [];
+    const filesFor = (cost) => cost.photos.map((id, i) => {
+      const base = photoFileName(cost, i).replace(/\.jpg$/, '');
+      let name = `${base}.jpg`;
+      for (let n = 2; used.has(name); n++) name = `${base}-${n}.jpg`;
+      used.add(name);
+      photos.push({ id, path: `receipts/${name}` });
+      return `receipts/${name}`;
+    }).join('; ');
+    const costsIn = state.costs.filter((c) => inRange(c.date)).sort((a, b) => a.date.localeCompare(b.date));
+    const period = from || to ? `${from || 'start'} to ${to || 'today'}` : 'All dates';
+    const tax = taxSummary(state, { from, to });
+    const pl = profitAndLoss(state, { from, to, basis: 'cash' });
+    const money = (rows) => rows.map(([label, cents]) => [label, cents == null ? '' : dollars(cents)]);
+    const sheets = {
+      'Tax summary': [
+        ['Schedule C worksheet — for your accountant to review (sole proprietor / single-member LLC)'], [`Period: ${period}`, ''], [],
+        ['Gross receipts (money received)', dollars(tax.grossReceipts)], [],
+        ['Expenses by Schedule C line', 'Amount', 'Categories included'],
+        ...tax.lines.map((l) => [l.label, dollars(l.cents), l.categories.join(', ')]),
+        ['Total expenses', dollars(tax.totalExpenses), ''], [], ['Net profit', dollars(tax.netProfit), ''],
+      ],
+      'Profit & Loss': [['Profit & Loss (cash basis)', ''], [`Period: ${period}`, ''], [], ...money(plToRows(pl))],
+      'Money received': [['Date', 'Job', 'Client', 'Amount', 'Note'],
+        ...state.payments.filter((p) => inRange(p.date)).sort((a, b) => a.date.localeCompare(b.date))
+          .map((p) => [p.date, jobName(p.jobId), (state.jobs.find((j) => j.id === p.jobId) || {}).client || '', dollars(p.amount), p.note])],
+      Expenses: [['Date', 'What', 'Category', 'Tax line', 'Applied to', 'Amount', 'Receipt files'],
+        ...costsIn.filter((c) => c.kind === 'expense').map((c) => [c.date, c.desc, c.category, `Line ${taxLineFor(state.settings, c.category)}`, appliedTo(c), dollars(c.amount), filesFor(c)])],
+      Payroll: [['Date', 'Employee', 'Applied to', 'Amount', 'Paperwork files'],
+        ...costsIn.filter((c) => c.kind === 'payroll').map((c) => [c.date, c.who, appliedTo(c), dollars(c.amount), filesFor(c)])],
+      Jobs: [['Job', 'Client', 'Start', 'End', 'Status', 'Price', 'Received', 'Still owed', 'Costs', 'Profit (after general expenses)'],
+        ...jobSummaries(state).map((s) => [s.job.name, s.job.client, s.job.start, s.job.end, s.job.done ? 'Finished' : 'In progress',
+          dollars(s.job.price), dollars(s.received), dollars(s.owed), dollars(s.costs), dollars(s.profit)])],
+      'Change log': [['When', 'Action', 'What'], ...state.log.map((e) => [e.t, `${e.action} ${e.kind}`, e.summary])],
+    };
+    return { sheets, photos };
   }
 
   // Flat rows ([label, cents|null]) used for Excel, CSV and print exports.
@@ -310,13 +499,17 @@
       ['date', /date|day|when|period/i], ['amount', /amount|total|gross|wage|pay|cost/i],
       ['job', /job|project/i], ['who', /employee|person|staff|worker|name|payee/i],
     ],
+    payments: [
+      ['date', /date|day|when|received/i], ['amount', /amount|total|paid|payment|received|deposit/i],
+      ['job', /job|project|customer|client|invoice/i], ['desc', /note|memo|desc|check|ref|method/i],
+    ],
     jobs: [
       ['client', /client|customer/i], ['name', /job|project|name|desc/i],
       ['price', /price|charge|quote|estimate|amount|total|contract|bid/i],
       ['start', /start|begin/i], ['end', /end|finish|complete|done|close/i],
     ],
   };
-  const REQUIRED = { costs: ['date', 'amount'], payroll: ['date', 'amount'], jobs: ['name', 'price', 'start'] };
+  const REQUIRED = { costs: ['date', 'amount'], payroll: ['date', 'amount'], payments: ['date', 'amount', 'job'], jobs: ['name', 'price', 'start'] };
 
   function importFields(kind) { return GUESS[kind].map(([f]) => f); }
   function requiredFields(kind) { return REQUIRED[kind]; }
@@ -345,14 +538,21 @@
   }
 
   const CATEGORY_WORDS = [
+    ['Licenses & permits', /licen[sc]e|permit/i],
+    ['Utilities & phone', /electric(?!ian)|energy|utilit|water bill|gas bill|natural gas|phone|internet|verizon|at&t|comcast/i],
+    ['Meals', /restaurant|lunch|dinner|breakfast|coffee|diner|grill|pizza|cafe|mcdonald|chipotle|olive garden/i],
     ['Fuel', /\b(gas|fuel|diesel|shell|exxon|chevron|sunoco|speedway|wawa|bp)\b/i],
     ['Subcontractors', /subcontract|\bsub\b|contractor|electrician|plumb/i],
     ['Equipment rental', /rental|\brent\b|sunbelt|united rentals/i],
     ['Insurance', /insurance|geico|progressive|state farm/i],
     ['Advertising', /advert|marketing|facebook|\bads\b|yard sign|flyer|website/i],
-    ['Office & software', /software|subscription|office|quickbooks|adobe|google|microsoft|phone|internet|verizon|at&t/i],
+    ['Professional fees', /attorney|lawyer|legal|accountant|\bcpa\b|bookkeep/i],
+    ['Travel', /hotel|motel|airline|airfare|lodging|airbnb/i],
+    ['Interest', /interest|loan payment/i],
+    ['Repairs & maintenance', /repair|maint|service call/i],
+    ['Office & software', /software|subscription|office|quickbooks|adobe|google|microsoft/i],
     ['Tools & equipment', /\btools?\b|dewalt|milwaukee|harbor freight/i],
-    ['Vehicle', /truck|vehicle|\bauto\b|\btires?\b|oil change|registration|maint/i],
+    ['Vehicle', /truck|vehicle|\bauto\b|\btires?\b|oil change|registration/i],
     ['Materials', /lumber|home depot|lowe'?s|material|suppl|paint|hardware|concrete|drywall|tile|plywood|sherwin/i],
   ];
 
@@ -380,7 +580,8 @@
     rows.forEach((row, i) => {
       const rowNumber = i + 1;
       if (!row || row.every((c) => !cellText(c))) return;
-      const result = kind === 'jobs' ? jobFromRow(row, map) : costFromRow(kind, row, map, jobs);
+      const result = kind === 'jobs' ? jobFromRow(row, map)
+        : kind === 'payments' ? paymentFromRow(row, map, jobs) : costFromRow(kind, row, map, jobs);
       if (result.error) skipped.push({ row: rowNumber, reason: result.error });
       else items.push(result.item);
     });
@@ -396,6 +597,16 @@
     if (price == null || price < 0) return { error: 'No price' };
     if (!start) return { error: 'No valid start date' };
     return { item: { id: makeId(), name, client: cellText(pick(row, map, 'client')), price, start, end, done: Boolean(end), notes: '' } };
+  }
+
+  function paymentFromRow(row, map, jobs) {
+    const date = parseDate(pick(row, map, 'date'));
+    const raw = parseMoney(pick(row, map, 'amount'));
+    if (!date) return { error: 'No valid date' };
+    if (raw == null || raw === 0) return { error: 'No amount' };
+    const matched = jobByName(jobs, pick(row, map, 'job'));
+    if (!matched) return { error: 'No matching job' };
+    return { item: { id: makeId(), jobId: matched.id, date, amount: Math.abs(raw), note: cellText(pick(row, map, 'desc')) } };
   }
 
   function costFromRow(kind, row, map, jobs) {
@@ -415,12 +626,13 @@
 
   function dupKey(item) {
     if ('price' in item) return `job|${item.name.toLowerCase()}|${item.start}|${item.price}`;
+    if ('jobId' in item) return `payment|${item.jobId}|${item.date}|${item.amount}`;
     return `${item.kind}|${item.date}|${item.amount}|${(item.kind === 'payroll' ? item.who : item.desc).toLowerCase()}`;
   }
 
   // Splits items into new ones and ones already in the books (or repeated in the file).
   function dedupe(items, state) {
-    const seen = new Set([...state.jobs, ...state.costs].map(dupKey));
+    const seen = new Set([...state.jobs, ...state.costs, ...state.payments].map(dupKey));
     const fresh = [];
     const dupes = [];
     items.forEach((item) => {
@@ -459,7 +671,7 @@
   }
 
   return {
-    CATEGORIES, parseMoney, fmt, parseDate, todayISO, yearOf, splitCents, makeId,
+    CATEGORIES, TAX_LINES, taxLineFor, taxSummary, exportTables, photoFileName, diffSummary, describe, makeLog, parseMoney, fmt, parseDate, todayISO, yearOf, splitCents, makeId,
     emptyState, normalizeState, fromJSON, defaultAssign, matchJobs, resolveCost,
     allocateCosts, overheadShares, jobSummaries, profitAndLoss, plToRows, yearsInData,
     importFields, requiredFields, findHeaderRow, guessMapping, guessCategory,

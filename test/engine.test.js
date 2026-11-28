@@ -188,6 +188,102 @@ test('photo ids survive loading, and junk photo fields become an empty list', ()
   assert.deepEqual(s.costs.map((c) => c.photos), [['p1', 'p2'], [], []]);
 });
 
+const pay = (o) => ({ id: 'p', jobId: 'a', date: '2026-02-10', amount: 100000, note: '', ...o });
+const withPay = (jobs, costs, payments, settings) => ({ ...books(jobs, costs, settings), payments });
+
+test('a job tracks money received and what is still owed', () => {
+  const state = withPay([job({ id: 'a', price: 300000 })], [], [pay({ amount: 100000 }), pay({ id: 'p2', amount: 50000 })]);
+  const [a] = JB.jobSummaries(state);
+  assert.equal(a.received, 150000);
+  assert.equal(a.owed, 150000);
+});
+
+test('cash-basis P&L counts payments in the period, not job prices', () => {
+  const jobs = [job({ id: 'a', price: 300000, end: '2026-01-31', done: true, start: '2026-01-01' })];
+  const payments = [pay({ date: '2025-12-20', amount: 50000 }), pay({ id: 'p2', date: '2026-02-10', amount: 120000 }), pay({ id: 'p3', date: '2026-06-01', amount: 30000 })];
+  const state = withPay(jobs, [cost({ assign: 'a', amount: 20000 })], payments);
+  const pl = JB.profitAndLoss(state, { from: '2026-01-01', to: '2026-12-31', basis: 'cash' });
+  assert.equal(pl.totalRevenue, 150000);
+  assert.equal(pl.revenue.length, 1);
+  assert.equal(pl.netProfit, 150000 - 20000);
+  assert.equal(JB.profitAndLoss(state, { from: '2026-01-01', to: '2026-12-31' }).totalRevenue, 300000);
+});
+
+test('cash basis still shows a payment whose job was deleted', () => {
+  const state = withPay([], [], [pay({ jobId: 'gone', amount: 7000 })]);
+  const pl = JB.profitAndLoss(state, { basis: 'cash' });
+  assert.equal(pl.totalRevenue, 7000);
+  assert.equal(pl.revenue[0].job.name, '(deleted job)');
+});
+
+test('tax summary groups expenses by Schedule C line and honours overrides', () => {
+  const costs = [cost({ category: 'Fuel', amount: 10000, assign: 'general' }), cost({ id: 'c2', category: 'Vehicle', amount: 5000, assign: 'general' }),
+    cost({ id: 'c3', category: 'Materials', amount: 20000 }), cost({ id: 'c4', category: 'Meals', amount: 3000, date: '2025-05-05' })];
+  const state = withPay([], costs, [pay({ amount: 90000 })]);
+  const t = JB.taxSummary(state, { from: '2026-01-01', to: '2026-12-31' });
+  assert.equal(t.grossReceipts, 90000);
+  assert.deepEqual(t.lines.map((l) => [l.id, l.cents]), [['9', 15000], ['22', 20000]]);
+  assert.equal(t.netProfit, 90000 - 35000);
+  const moved = JB.taxSummary({ ...state, settings: { ...state.settings, taxLines: { Materials: '4', Bogus: '9' } } }, { from: '2026-01-01', to: '2026-12-31' });
+  assert.deepEqual(moved.lines.map((l) => l.id), ['4', '9']);
+});
+
+test('every category has a default tax line that exists', () => {
+  const ids = new Set(JB.TAX_LINES.map((l) => l.id));
+  JB.CATEGORIES.forEach((c) => assert.ok(ids.has(JB.taxLineFor({ taxLines: {} }, c)), c));
+});
+
+test('accountant export lists receipts with unique file names and respects the period', () => {
+  const costs = [cost({ id: 'c1', desc: 'Home Depot!', amount: 4520, photos: ['p1', 'p2'] }), cost({ id: 'c2', desc: 'Home Depot!', amount: 4520, photos: ['p3'] }),
+    cost({ id: 'c3', date: '2025-01-01', amount: 100, photos: ['p9'] })];
+  const state = withPay([job({ id: 'a', end: '2026-12-01' })], costs, [pay()]);
+  const out = JB.exportTables(state, { from: '2026-01-01', to: '2026-12-31' });
+  const paths = out.photos.map((p) => p.path);
+  assert.equal(paths.length, 3);
+  assert.equal(new Set(paths).size, 3);
+  assert.ok(paths.every((p) => p.startsWith('receipts/') && p.endsWith('.jpg')));
+  assert.ok(paths[0].includes('2026-03-01_45.20_home-depot_1'));
+  assert.equal(out.sheets.Expenses.length, 1 + 2);
+  assert.deepEqual(Object.keys(out.sheets), ['Tax summary', 'Profit & Loss', 'Money received', 'Expenses', 'Payroll', 'Jobs', 'Change log']);
+  assert.equal(out.sheets['Money received'][1][3], 1000);
+});
+
+test('diffSummary lists only what changed', () => {
+  const before = { name: 'A', client: '', price: 1000, start: '2026-01-01', end: '', done: false, notes: '' };
+  assert.equal(JB.diffSummary('job', before, before), '');
+  const text = JB.diffSummary('job', before, { ...before, price: 2500, done: true });
+  assert.match(text, /price \$10\.00 → \$25\.00/);
+  assert.match(text, /done in progress → finished/);
+  assert.doesNotMatch(text, /name/);
+});
+
+test('log entries and payments survive loading; junk is cleaned', () => {
+  const s = JB.fromJSON(JSON.stringify({ jobs: [], costs: [], payments: [{ jobId: 'a', date: '2026-01-01', amount: 500 }, { jobId: 'a', date: 'bad', amount: 5 }],
+    log: [{ t: '2026-01-01T00:00:00Z', action: 'added', kind: 'job', summary: 'x' }, 'junk'], settings: { taxLines: { Fuel: '21', Nope: '9', Meals: 'zz' } } }));
+  assert.equal(s.payments.length, 1);
+  assert.equal(s.log.length, 1);
+  assert.deepEqual(s.settings.taxLines, { Fuel: '21' });
+  assert.deepEqual(JB.fromJSON('{"jobs":[],"costs":[]}').payments, []);
+});
+
+test('payments import links a named job and skips rows without one', () => {
+  const jobs = [job({ id: 'a', name: 'Deck' })];
+  const { items, skipped } = JB.rowsToItems('payments', [['2/1/2026', 'Deck', '$500.00', 'check 114'], ['2/2/2026', 'Nope', 10, '']],
+    { date: 0, job: 1, amount: 2, desc: 3 }, jobs);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].jobId, 'a');
+  assert.equal(items[0].amount, 50000);
+  assert.deepEqual(skipped.map((s) => s.reason), ['No matching job']);
+  const state = withPay(jobs, [], [pay({ date: '2026-02-01', amount: 50000 })]);
+  assert.equal(JB.dedupe(items, state).dupes.length, 1);
+});
+
+test('new categories are guessed from receipts', () => {
+  assert.equal(JB.guessCategory('Duke Energy electric bill'), 'Utilities & phone');
+  assert.equal(JB.guessCategory('Olive Garden lunch'), 'Meals');
+  assert.equal(JB.guessCategory('Contractor license renewal'), 'Licenses & permits');
+});
+
 test('parseCSV handles quotes and toCSV round-trips', () => {
   const rows = JB.parseCSV('a,b\n"x, y","say ""hi"""\r\n1,2');
   assert.deepEqual(rows, [['a', 'b'], ['x, y', 'say "hi"'], ['1', '2']]);
