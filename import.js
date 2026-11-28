@@ -2,7 +2,7 @@
 // ---------- import ----------
 const IMPORT_KINDS = [['costs', 'Receipts & expenses'], ['payroll', 'Payroll'], ['payments', 'Money received'], ['jobs', 'Jobs']];
 const IMPORT_TARGET = { jobs: 'jobs', payments: 'payments', costs: 'costs', payroll: 'costs' };
-const IMPORT_NOUN = { jobs: 'jobs', payments: 'payments', costs: 'expenses', payroll: 'payroll entries' };
+const IMPORT_NOUN = { jobs: 'jobs', payments: 'payments', costs: 'expenses', payroll: 'payroll entries', bank: 'bank entries' };
 function fieldLabel(kind, field) {
   if (kind === 'payments' && field === 'job') return 'Job name';
   if (kind === 'payments' && field === 'desc') return 'Note';
@@ -10,11 +10,20 @@ function fieldLabel(kind, field) {
 }
 const FIELD_LABELS = { date: 'Date', amount: 'Amount', desc: 'Description / vendor', category: 'Category', job: 'Job name (if listed)', who: 'Employee', name: 'Job name', client: 'Client', price: 'Price charged', start: 'Start date', end: 'End date' };
 
-function importView() {
-  const imp = ui.imp;
+function importHeader() {
   const last = state.lastImport;
-  return `<h1>Import from Excel</h1><p class="sub">Bring in your existing spreadsheet. Any layout works — you just tell me which column is which.</p>
-  ${last ? `<div class="note ok">Last import added ${last.ids.length} ${IMPORT_NOUN[last.kind] || 'entries'}. <button class="link" data-act="undo-import">Undo it</button></div>` : ''}
+  const mode = ui.importMode === 'bank' ? 'bank' : 'sheet';
+  const chips = [['bank', 'From my bank'], ['sheet', 'From a spreadsheet']].map(([id, label]) => `<button class="chip" data-act="import-mode" data-m="${id}" aria-pressed="${mode === id}">${label}</button>`).join('');
+  return `<h1>Import</h1><p class="sub">Bring in what you already have instead of typing it.</p>
+  <div class="chips" style="margin-bottom:12px">${chips}</div>
+  ${last ? `<div class="note ok">Last import added ${last.ids.length} ${IMPORT_NOUN[last.kind] || 'entries'}. <button class="link" data-act="undo-import">Undo it</button></div>` : ''}`;
+}
+
+function importView() {
+  if (ui.importMode === 'bank') return importHeader() + bankView();
+  const imp = ui.imp;
+  return `${importHeader()}
+  <p class="sub">Any spreadsheet layout works — you just tell me which column is which.</p>
   <div class="card"><div class="drop"><p style="margin:0 0 10px"><strong>${imp ? esc(imp.fileName) : 'Choose your spreadsheet'}</strong><br><span class="small muted">Excel (.xlsx, .xls) or CSV</span></p>
     <label class="btn primary" style="display:inline-block;margin:0;cursor:pointer">${imp ? 'Choose a different file' : 'Choose file'}<input type="file" accept=".xlsx,.xls,.csv,.txt" hidden data-change="import-file"></label></div>
     <div class="err">${imp && imp.error ? esc(imp.error) : ''}</div></div>
@@ -79,29 +88,31 @@ function startImport(imp) {
   ui.imp = { ...imp, headerRow, map: JB.guessMapping(imp.kind, rows[headerRow] || []) };
 }
 
-function readSpreadsheet(file) {
-  const base = { fileName: file.name, kind: 'costs', error: '' };
-  const isCSV = /\.(csv|txt)$/i.test(file.name);
-  const reader = new FileReader();
-  reader.onerror = () => { ui.imp = { ...base, sheets: {}, sheet: '', error: 'Could not read that file.' }; render(); };
-  reader.onload = () => {
-    try {
-      let sheets;
-      if (isCSV) sheets = { [file.name]: JB.parseCSV(reader.result) };
-      else {
+// Reads an Excel or CSV file into { sheetName: rows }.
+function readSheets(file) {
+  return new Promise((resolve, reject) => {
+    const isCSV = /\.(csv|txt)$/i.test(file.name);
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read that file.'));
+    reader.onload = () => {
+      try {
+        if (isCSV) { resolve({ [file.name]: JB.parseCSV(reader.result) }); return; }
         if (!window.XLSX) throw new Error('The Excel reader could not load (it needs internet). In Excel choose Save As → CSV and import that file instead.');
         const book = XLSX.read(reader.result, { type: 'array' });
-        sheets = Object.fromEntries(book.SheetNames.map((n) => [n, XLSX.utils.sheet_to_json(book.Sheets[n], { header: 1, raw: true, defval: '' })]));
-      }
-      const sheet = Object.keys(sheets).find((n) => sheets[n].length);
-      if (!sheet) throw new Error('That file has no data in it.');
-      startImport({ ...base, sheets, sheet });
-    } catch (e) {
-      ui.imp = { ...base, sheets: {}, sheet: '', error: e.message || 'Could not read that file.' };
-    }
-    render();
-  };
-  if (isCSV) reader.readAsText(file); else reader.readAsArrayBuffer(file);
+        resolve(Object.fromEntries(book.SheetNames.map((n) => [n, XLSX.utils.sheet_to_json(book.Sheets[n], { header: 1, raw: true, defval: '' })])));
+      } catch (e) { reject(e); }
+    };
+    if (isCSV) reader.readAsText(file); else reader.readAsArrayBuffer(file);
+  });
+}
+
+function readSpreadsheet(file) {
+  const base = { fileName: file.name, kind: 'costs', error: '' };
+  readSheets(file).then((sheets) => {
+    const sheet = Object.keys(sheets).find((n) => sheets[n].length);
+    if (!sheet) throw new Error('That file has no data in it.');
+    startImport({ ...base, sheets, sheet });
+  }).catch((e) => { ui.imp = { ...base, sheets: {}, sheet: '', error: e.message || 'Could not read that file.' }; }).finally(render);
 }
 
 function doImport() {
@@ -119,11 +130,12 @@ function undoImport() {
   const last = state.lastImport;
   if (!last) return;
   const ids = new Set(last.ids);
+  const matched = new Set(last.cleared || []);
   commit({
     ...state,
     jobs: state.jobs.filter((j) => !ids.has(j.id)),
-    costs: state.costs.filter((c) => !ids.has(c.id)),
-    payments: state.payments.filter((p) => !ids.has(p.id)),
+    costs: state.costs.filter((c) => !ids.has(c.id)).map((c) => (matched.has(c.id) ? { ...c, cleared: false } : c)),
+    payments: state.payments.filter((p) => !ids.has(p.id)).map((p) => (matched.has(p.id) ? { ...p, cleared: false } : p)),
     lastImport: null,
   }, [logIt('undone', last.kind, `Undid the last import (${last.ids.length} ${IMPORT_NOUN[last.kind] || 'entries'})`)]);
   toast('Import undone.');

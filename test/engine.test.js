@@ -284,6 +284,16 @@ test('new categories are guessed from receipts', () => {
   assert.equal(JB.guessCategory('Contractor license renewal'), 'Licenses & permits');
 });
 
+test('setup progress ticks off each getting-started step as the books fill in', () => {
+  const done = (s) => JB.setupProgress(s).filter((x) => x.done).map((x) => x.id);
+  assert.deepEqual(done(JB.emptyState()), []);
+  const state = withPay([job({ id: 'a' })], [cost()], [pay()], { businessName: 'Acme', lastBackup: '2026-03-01' });
+  assert.deepEqual(done(state), ['name', 'job', 'payment', 'receipt', 'backup']);
+  const exported = { ...state, log: [JB.makeLog('exported', 'package', 'x')] };
+  assert.ok(done(exported).includes('package'));
+  assert.ok(!done({ ...state, costs: [cost({ kind: 'payroll' })] }).includes('receipt'));
+});
+
 test('parseCSV handles quotes and toCSV round-trips', () => {
   const rows = JB.parseCSV('a,b\n"x, y","say ""hi"""\r\n1,2');
   assert.deepEqual(rows, [['a', 'b'], ['x, y', 'say "hi"'], ['1', '2']]);

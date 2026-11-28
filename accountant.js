@@ -16,7 +16,6 @@ function whenText(iso) {
 function accountantView() {
   const { from, to } = acctPeriod();
   const tax = JB.taxSummary(state, { from, to });
-  const missingPhotos = state.costs.filter((c) => (!from || c.date >= from) && (!to || c.date <= to) && !c.photos.length).length;
   const period = ui.acctYear === 'all' ? 'All years' : ui.acctYear;
   const row = (label, cents, cls, note) => `<tr class="${cls || ''}"><td>${esc(label)}${note ? `<div class="small muted">${esc(note)}</div>` : ''}</td><td class="num">${money(cents)}</td></tr>`;
   return `
@@ -24,9 +23,12 @@ function accountantView() {
   <p class="sub">Everything your accountant needs to prepare taxes, in one place.</p>
   <div class="row" style="margin-bottom:10px"><select data-change="acct-year" style="width:auto" aria-label="Period">${yearOptions(ui.acctYear, true)}</select></div>
 
+  <div class="card"><h2>Check before you send</h2>
+    <ul class="checklist">${preflightChecks(from, to).map((c) => `<li>${c.ok ? '<span class="good">✓</span>' : '<span class="bad">!</span>'}
+      <span>${esc(c.text)}${c.ok ? '' : ` <button class="link" data-act="${c.act}" ${c.kind ? `data-kind="${c.kind}"` : ''}>${esc(c.fix)}</button>`}</span></li>`).join('')}</ul></div>
+
   <div class="card"><h2>Send it to them</h2>
     <p class="small muted" style="margin-top:0">One zip file with an Excel workbook (tax summary, profit &amp; loss, money received, expenses, payroll, jobs and the change log) and a <strong>receipts</strong> folder of photos named to match each row. Period: <strong>${esc(period)}</strong>.</p>
-    ${missingPhotos ? `<div class="note">${missingPhotos} receipt${missingPhotos === 1 ? ' has' : 's have'} no photo yet. Use “Missing a photo” on the Receipts tab to find them.</div>` : ''}
     <button class="btn primary" data-act="acct-package">Download accountant package (.zip)</button></div>
 
   <div class="card"><h2>Tax worksheet — Schedule C</h2>
@@ -45,6 +47,27 @@ function accountantView() {
   <div class="card"><h2>Change history</h2>
     <p class="small muted" style="margin-top:0">Every addition, edit, deletion and import is recorded here and included in the package. It is a visible record, not a tamper-proof one.</p>
     ${changeLogTable()}</div>`;
+}
+
+// Plain-language checks shown above the download button.
+function preflightChecks(from, to) {
+  const inRange = (d) => (!from || d >= from) && (!to || d <= to);
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const payments = state.payments.filter((p) => inRange(p.date)).length;
+  const noPhoto = state.costs.filter((c) => inRange(c.date) && !c.photos.length).length;
+  const last = state.settings.lastBackup;
+  const backupAgeDays = last ? (Date.now() - new Date(`${last}T12:00:00`).getTime()) / 86400000 : Infinity;
+  return [
+    payments
+      ? { ok: true, text: `${plural(payments, 'payment', 'payments')} recorded for this period.` }
+      : { ok: false, text: 'No money received is recorded for this period, so income will show as $0.', fix: 'Add a payment', act: 'new-payment' },
+    noPhoto
+      ? { ok: false, text: `${plural(noPhoto, 'expense has', 'expenses have')} no receipt photo. Your accountant can still use them, but photos are the best proof.`, fix: 'Find them', act: 'show-no-photo' }
+      : { ok: true, text: 'Every expense has a receipt photo.' },
+    backupAgeDays <= BACKUP_REMINDER_DAYS
+      ? { ok: true, text: 'You have a recent backup.' }
+      : { ok: false, text: 'You have not downloaded a backup lately.', fix: 'Back up now', act: 'backup' },
+  ];
 }
 
 function changeLogTable() {

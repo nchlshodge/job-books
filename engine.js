@@ -144,11 +144,34 @@
 
   // ---------- state ----------
 
+  // Extra top-level lists (repeating entries, invoices…) are registered here by the other engine files.
+  const EXTRA_STATE = {};
+  const DEFAULT_TAX_PLAN = { status: 'single', otherIncome: 0, paid: 0 };
+
   function emptyState() {
-    return {
+    const base = {
       version: 1, jobs: [], costs: [], payments: [], log: [],
-      settings: { businessName: '', allocate: 'price', lastBackup: '', taxLines: {} }, lastImport: null,
+      settings: { businessName: '', businessContact: '', allocate: 'price', lastBackup: '', taxLines: {}, taxPlan: { ...DEFAULT_TAX_PLAN } }, lastImport: null,
     };
+    Object.keys(EXTRA_STATE).forEach((key) => { base[key] = EXTRA_STATE[key].empty(); });
+    return base;
+  }
+
+  function cleanTaxPlan(plan) {
+    const p = plan || {};
+    return {
+      status: p.status === 'mfj' ? 'mfj' : 'single',
+      otherIncome: Number.isInteger(p.otherIncome) ? p.otherIncome : 0,
+      paid: Number.isInteger(p.paid) ? p.paid : 0,
+    };
+  }
+
+  // A split is only kept when its pieces add up to the whole amount.
+  function cleanSplits(amount, splits) {
+    if (!Array.isArray(splits) || !splits.length) return [];
+    const pieces = splits.filter((s) => s && typeof s.target === 'string' && Number.isInteger(s.cents) && s.cents !== 0)
+      .map((s) => ({ target: s.target, cents: s.cents }));
+    return pieces.length > 1 && pieces.length === splits.length && pieces.reduce((a, s) => a + s.cents, 0) === amount ? pieces : [];
   }
 
   function cleanJob(j) {
@@ -166,15 +189,18 @@
 
   function cleanCost(c) {
     const category = CATEGORIES.includes(c.category) ? c.category : 'Other';
+    const amount = Number.isInteger(c.amount) ? c.amount : 0;
     return {
       id: String(c.id || makeId()),
       kind: c.kind === 'payroll' ? 'payroll' : 'expense',
       date: parseDate(c.date) || '',
       desc: String(c.desc || '').trim(),
       who: String(c.who || '').trim(),
-      amount: Number.isInteger(c.amount) ? c.amount : 0,
+      amount,
       category: c.kind === 'payroll' ? 'Payroll' : category,
       assign: String(c.assign || 'auto'),
+      splits: cleanSplits(amount, c.splits),
+      cleared: Boolean(c.cleared),
       photos: Array.isArray(c.photos) ? c.photos.map(String) : [],
     };
   }
@@ -186,6 +212,7 @@
       date: parseDate(p.date) || '',
       amount: Number.isInteger(p.amount) ? p.amount : 0,
       note: String(p.note || ''),
+      cleared: Boolean(p.cleared),
     };
   }
 
@@ -207,7 +234,10 @@
     const base = emptyState();
     const s = raw.settings || {};
     const objects = (list) => (Array.isArray(list) ? list.filter((x) => x && typeof x === 'object') : []);
+    const extras = {};
+    Object.keys(EXTRA_STATE).forEach((key) => { extras[key] = EXTRA_STATE[key].clean(objects(raw[key])); });
     return {
+      ...extras,
       version: 1,
       jobs: raw.jobs.map(cleanJob).filter((j) => j.name),
       costs: raw.costs.map(cleanCost).filter((c) => c.date && c.amount !== 0),
@@ -215,12 +245,17 @@
       log: objects(raw.log).map(cleanLog),
       settings: {
         businessName: String(s.businessName || ''),
+        businessContact: String(s.businessContact || ''),
         allocate: s.allocate === 'even' ? 'even' : 'price',
         lastBackup: String(s.lastBackup || ''),
         taxLines: cleanTaxLines(s.taxLines),
+        taxPlan: cleanTaxPlan(s.taxPlan),
       },
       lastImport: raw.lastImport && Array.isArray(raw.lastImport.ids)
-        ? { kind: String(raw.lastImport.kind), ids: raw.lastImport.ids.map(String) } : base.lastImport,
+        ? {
+          kind: String(raw.lastImport.kind), ids: raw.lastImport.ids.map(String),
+          cleared: Array.isArray(raw.lastImport.cleared) ? raw.lastImport.cleared.map(String) : [],
+        } : base.lastImport,
     };
   }
 
@@ -241,6 +276,11 @@
   // Decides which job(s) one cost belongs to. Returns parts (per job) and a general remainder.
   function resolveCost(cost, jobs) {
     const amount = cost.amount;
+    if (cost.splits && cost.splits.length) {
+      const parts = cost.splits.filter((s) => s.target !== 'general' && jobs.some((j) => j.id === s.target)).map((s) => ({ jobId: s.target, cents: s.cents }));
+      const general = amount - parts.reduce((a, p) => a + p.cents, 0);
+      return { parts, general, how: 'splitpick' };
+    }
     if (cost.assign === 'general') return { parts: [], general: amount, how: 'general' };
     if (cost.assign !== 'auto' && jobs.some((j) => j.id === cost.assign)) {
       return { parts: [{ jobId: cost.assign, cents: amount }], general: 0, how: 'picked' };
@@ -374,7 +414,7 @@
 
   const FIELDS = {
     job: ['name', 'client', 'price', 'start', 'end', 'done', 'notes'],
-    cost: ['date', 'desc', 'who', 'amount', 'category', 'assign', 'photos'],
+    cost: ['date', 'desc', 'who', 'amount', 'category', 'assign', 'splits', 'photos'],
     payment: ['date', 'amount', 'jobId', 'note'],
   };
   const FIELD_NAMES = { desc: 'description', who: 'employee', assign: 'applied to', jobId: 'job', start: 'start date', end: 'end date' };
@@ -383,6 +423,7 @@
   function showField(field, value, label) {
     if (MONEY_FIELDS.has(field)) return fmt(value);
     if (field === 'photos') return `${value.length} photo${value.length === 1 ? '' : 's'}`;
+    if (field === 'splits') return value.length ? `split ${value.length} ways` : 'not split';
     if (field === 'done') return value ? 'finished' : 'in progress';
     if (field === 'assign' || field === 'jobId') return label(value);
     return value === '' || value == null ? '(blank)' : String(value);
@@ -408,6 +449,18 @@
     return { t: now || new Date().toISOString(), action, kind, summary };
   }
 
+  // The getting-started checklist: which first steps have been done.
+  function setupProgress(state) {
+    return [
+      { id: 'name', label: 'Enter your business name', done: Boolean(state.settings.businessName) },
+      { id: 'job', label: 'Add your first job', done: state.jobs.length > 0 },
+      { id: 'payment', label: 'Record a payment from a client', done: state.payments.length > 0 },
+      { id: 'receipt', label: 'Add a receipt or expense', done: state.costs.some((c) => c.kind === 'expense') },
+      { id: 'backup', label: 'Download a backup', done: Boolean(state.settings.lastBackup) },
+      { id: 'package', label: 'Try the accountant package', done: state.log.some((e) => e.action === 'exported') },
+    ];
+  }
+
   // ---------- accountant export ----------
 
   function slug(text) {
@@ -427,8 +480,11 @@
     const jobName = (id) => (id === 'general' ? 'General expense' : (state.jobs.find((j) => j.id === id) || { name: '(deleted job)' }).name);
     const appliedTo = (cost) => {
       const r = resolveCost(cost, state.jobs);
-      return r.parts.length ? r.parts.map((p) => jobName(p.jobId)).join(' + ') : 'General expense';
+      const names = r.parts.map((p) => jobName(p.jobId));
+      if (r.general !== 0) names.push('General expense');
+      return names.join(' + ');
     };
+    const yes = (flag) => (flag ? 'Yes' : '');
     const used = new Set();
     const photos = [];
     const filesFor = (cost) => cost.photos.map((id, i) => {
@@ -453,13 +509,13 @@
         ['Total expenses', dollars(tax.totalExpenses), ''], [], ['Net profit', dollars(tax.netProfit), ''],
       ],
       'Profit & Loss': [['Profit & Loss (cash basis)', ''], [`Period: ${period}`, ''], [], ...money(plToRows(pl))],
-      'Money received': [['Date', 'Job', 'Client', 'Amount', 'Note'],
+      'Money received': [['Date', 'Job', 'Client', 'Amount', 'Note', 'Matched to bank'],
         ...state.payments.filter((p) => inRange(p.date)).sort((a, b) => a.date.localeCompare(b.date))
-          .map((p) => [p.date, jobName(p.jobId), (state.jobs.find((j) => j.id === p.jobId) || {}).client || '', dollars(p.amount), p.note])],
-      Expenses: [['Date', 'What', 'Category', 'Tax line', 'Applied to', 'Amount', 'Receipt files'],
-        ...costsIn.filter((c) => c.kind === 'expense').map((c) => [c.date, c.desc, c.category, `Line ${taxLineFor(state.settings, c.category)}`, appliedTo(c), dollars(c.amount), filesFor(c)])],
-      Payroll: [['Date', 'Employee', 'Applied to', 'Amount', 'Paperwork files'],
-        ...costsIn.filter((c) => c.kind === 'payroll').map((c) => [c.date, c.who, appliedTo(c), dollars(c.amount), filesFor(c)])],
+          .map((p) => [p.date, jobName(p.jobId), (state.jobs.find((j) => j.id === p.jobId) || {}).client || '', dollars(p.amount), p.note, yes(p.cleared)])],
+      Expenses: [['Date', 'What', 'Category', 'Tax line', 'Applied to', 'Amount', 'Receipt files', 'Matched to bank'],
+        ...costsIn.filter((c) => c.kind === 'expense').map((c) => [c.date, c.desc, c.category, `Line ${taxLineFor(state.settings, c.category)}`, appliedTo(c), dollars(c.amount), filesFor(c), yes(c.cleared)])],
+      Payroll: [['Date', 'Employee', 'Applied to', 'Amount', 'Paperwork files', 'Matched to bank'],
+        ...costsIn.filter((c) => c.kind === 'payroll').map((c) => [c.date, c.who, appliedTo(c), dollars(c.amount), filesFor(c), yes(c.cleared)])],
       Jobs: [['Job', 'Client', 'Start', 'End', 'Status', 'Price', 'Received', 'Still owed', 'Costs', 'Profit (after general expenses)'],
         ...jobSummaries(state).map((s) => [s.job.name, s.job.client, s.job.start, s.job.end, s.job.done ? 'Finished' : 'In progress',
           dollars(s.job.price), dollars(s.received), dollars(s.owed), dollars(s.costs), dollars(s.profit)])],
@@ -671,7 +727,7 @@
   }
 
   return {
-    CATEGORIES, TAX_LINES, taxLineFor, taxSummary, exportTables, photoFileName, diffSummary, describe, makeLog, parseMoney, fmt, parseDate, todayISO, yearOf, splitCents, makeId,
+    EXTRA_STATE, CATEGORIES, TAX_LINES, setupProgress, cleanSplits, DEFAULT_TAX_PLAN, taxLineFor, taxSummary, exportTables, photoFileName, diffSummary, describe, makeLog, parseMoney, fmt, parseDate, todayISO, yearOf, splitCents, makeId,
     emptyState, normalizeState, fromJSON, defaultAssign, matchJobs, resolveCost,
     allocateCosts, overheadShares, jobSummaries, profitAndLoss, plToRows, yearsInData,
     importFields, requiredFields, findHeaderRow, guessMapping, guessCategory,

@@ -5,9 +5,16 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const BACKUP_REMINDER_DAYS = 30;
 const TOAST_MS = 2600;
 const PREVIEW_ROWS = 6;
-const TABS = [['jobs', 'Jobs'], ['payments', 'Money received'], ['costs', 'Receipts & expenses'], ['payroll', 'Payroll'], ['import', 'Import from Excel'], ['pl', 'Profit & Loss'], ['accountant', 'For my accountant']];
+const DESC_SUGGESTIONS_MAX = 300;
+const TABS = [['jobs', 'Jobs'], ['payments', 'Money received'], ['costs', 'Receipts & expenses'], ['payroll', 'Payroll'], ['docs', 'Estimates & invoices'], ['import', 'Import'], ['pl', 'Profit & Loss'], ['planner', 'Tax planner'], ['accountant', 'For my accountant']];
 
 let saveFailed = false;
+function readFlag(name) {
+  try { return localStorage.getItem(`jobbooks.${name}`) === '1'; } catch (e) { return false; }
+}
+function writeFlag(name, value) {
+  try { localStorage.setItem(`jobbooks.${name}`, value ? '1' : '0'); } catch (e) { /* the guide simply shows again */ }
+}
 function loadState() {
   try {
     const text = localStorage.getItem(STORE_KEY);
@@ -67,7 +74,7 @@ function changeEntries(kind, prev, next) {
   const diff = JB.diffSummary(kind, prev, next, assignLabel);
   return diff ? [logIt('edited', kind, `${JB.describe(kind, prev, jobName)}: ${diff}`)] : [];
 }
-const HOW = { picked: 'Picked', date: 'Matched by date', split: 'Split between jobs', general: 'General', nomatch: 'General (no job that day)' };
+const HOW = { picked: 'Picked', date: 'Matched by date', split: 'Split between jobs', splitpick: 'Split by you', general: 'General', nomatch: 'General (no job that day)' };
 
 // ---------- render ----------
 function render() {
@@ -76,9 +83,10 @@ function render() {
     `<button data-act="tab" data-tab="${id}" ${ui.tab === id ? 'aria-current="page"' : ''}>${label}</button>`).join('');
   const views = {
     jobs: ui.jobId ? jobDetailView : jobsView, payments: paymentsView, costs: () => costsView('expense'),
-    payroll: () => costsView('payroll'), import: importView, pl: plView, accountant: accountantView,
+    payroll: () => costsView('payroll'), docs: docsView, import: importView, pl: plView, planner: plannerView, accountant: accountantView,
   };
   const warning = saveFailed ? '<div class="note">Your browser would not save the latest change. Use Settings &amp; backup to download a copy now.</div>' : '';
+  $('#lists').innerHTML = suggestionLists();
   $('#view').innerHTML = warning + views[ui.tab]();
 }
 
@@ -101,6 +109,8 @@ function jobsView() {
   return `
   <div class="row between"><div><h1>Jobs</h1><p class="sub">Add a job and what you charge. Add costs to it and it tells you if you made money.</p></div>
     <button class="btn primary" data-act="new-job">+ New job</button></div>
+  ${dueNotice()}
+  ${guideCard()}
   ${state.jobs.length ? `<div class="tiles">
     <div class="tile"><div class="k">Charged (all jobs)</div><div class="v">${money(charged)}</div></div>
     <div class="tile"><div class="k">Still owed to you</div><div class="v">${money(owed)}</div><div class="n">charged minus money received</div></div>
@@ -133,6 +143,7 @@ function jobDetailView() {
   <p style="margin:14px 0 0"><button class="link" data-act="back-jobs">← All jobs</button></p>
   <div class="row between"><div><h1>${esc(j.name)}</h1><p class="sub">${esc(j.client)}${j.client ? ' · ' : ''}${niceDate(j.start)} – ${j.end ? niceDate(j.end) : 'ongoing'} ${statusPill(s)}</p></div>
     <div class="row"><button class="btn" data-act="edit-job" data-id="${esc(j.id)}">Edit job</button>
+      <button class="btn" data-act="new-invoice" data-job="${esc(j.id)}">Create invoice</button>
       <button class="btn" data-act="toggle-done" data-id="${esc(j.id)}">${j.done ? 'Reopen' : 'Mark finished'}</button></div></div>
   <div class="tiles">
     <div class="tile"><div class="k">You charge</div><div class="v">${money(j.price)}</div></div>
@@ -163,7 +174,7 @@ function paymentsTable(list, showJob) {
   const rows = [...list].sort((a, b) => b.date.localeCompare(a.date));
   const total = rows.reduce((a, p) => a + p.amount, 0);
   return `<div class="tablewrap"><table><thead><tr><th>Date</th>${showJob ? '<th>Job</th>' : ''}<th>Note</th><th class="num">Amount</th></tr></thead><tbody>
-    ${rows.map((p) => `<tr class="click" data-act="edit-payment" data-id="${esc(p.id)}"><td>${niceDate(p.date)}</td>${showJob ? `<td>${esc(jobName(p.jobId))}</td>` : ''}<td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`).join('')}</tbody>
+    ${rows.map((p) => `<tr class="click" data-act="edit-payment" data-id="${esc(p.id)}"><td>${niceDate(p.date)}</td>${showJob ? `<td>${esc(jobName(p.jobId))}</td>` : ''}<td>${esc(p.note)}${bankMark(p)}</td><td class="num">${money(p.amount)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="${showJob ? 3 : 2}">Total (${rows.length})</td><td class="num">${money(total)}</td></tr></tfoot></table></div>`;
 }
 function paymentsView() {
@@ -171,10 +182,12 @@ function paymentsView() {
   return `
   <div class="row between"><div><h1>Money received</h1><p class="sub">Every payment a client makes you. This is what the cash-basis Profit &amp; Loss and your accountant use as income.</p></div>
     <button class="btn primary" data-act="new-payment">+ Add payment</button></div>
+  ${quickPaymentRow()}
   <div class="row" style="margin-bottom:10px"><select data-change="cost-year" style="width:auto" aria-label="Year">${yearOptions(ui.costYear, true)}</select></div>
   <div class="card">${paymentsTable(list, true)}</div>`;
 }
 const clip = (c) => (c.photos && c.photos.length ? ` <span class="small muted" title="Has receipt photo">📎${c.photos.length}</span>` : '');
+const bankMark = (e) => (e.cleared ? ' <span class="small good" title="Matched to your bank">✓ bank</span>' : '');
 const costLabel = (c) => (c.kind === 'payroll' ? `Payroll — ${c.who || 'staff'}` : c.desc);
 
 // ----- receipts & payroll lists -----
@@ -197,9 +210,11 @@ function costsView(kind) {
       <option value="jobs" ${ui.costShow === 'jobs' ? 'selected' : ''}>On a job</option>
       <option value="general" ${ui.costShow === 'general' ? 'selected' : ''}>General only</option>
       <option value="nophoto" ${ui.costShow === 'nophoto' ? 'selected' : ''}>Missing a photo</option></select></div>
+  ${recurringCards(kind)}
+  ${quickCostRow(kind)}
   ${isPay && Object.keys(people).length ? `<div class="tiles">${Object.entries(people).map(([n, v]) => `<div class="tile"><div class="k">${esc(n)}</div><div class="v">${money(v)}</div></div>`).join('')}</div>` : ''}
   <div class="card tablewrap">${rows.length ? `<table><thead><tr><th>Date</th><th>${isPay ? 'Who' : 'What'}</th>${isPay ? '' : '<th class="hide-sm">Category</th>'}<th>Applied to</th><th class="num">Amount</th></tr></thead><tbody>
-    ${rows.map(({ c, r }) => `<tr class="click" data-act="edit-cost" data-id="${esc(c.id)}"><td>${niceDate(c.date)}</td><td>${esc(isPay ? c.who : c.desc)}${clip(c)}</td>${isPay ? '' : `<td class="hide-sm">${esc(c.category)}</td>`}
+    ${rows.map(({ c, r }) => `<tr class="click" data-act="edit-cost" data-id="${esc(c.id)}"><td>${niceDate(c.date)}</td><td>${esc(isPay ? c.who : c.desc)}${clip(c)}${bankMark(c)}</td>${isPay ? '' : `<td class="hide-sm">${esc(c.category)}</td>`}
       <td>${appliedTo(r)}</td><td class="num">${money(c.amount)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="${isPay ? 3 : 4}">Total (${rows.length})</td><td class="num">${money(total)}</td></tr></tfoot></table>`
     : `<div class="empty"><strong>Nothing here yet</strong>${isPay ? 'Add a payroll, or import a spreadsheet.' : 'Add a receipt, or import a spreadsheet.'}</div>`}</div>`;
@@ -207,7 +222,8 @@ function costsView(kind) {
 function appliedTo(r) {
   if (r.how === 'general') return '<span class="muted">General expense</span>';
   if (r.how === 'nomatch') return '<span class="muted">General (no job that day)</span>';
-  const names = r.parts.map((p) => esc(jobName(p.jobId))).join(', ');
+  const names = r.parts.map((p) => esc(jobName(p.jobId))).concat(r.how === 'splitpick' && r.general !== 0 ? ['General'] : []).join(', ');
+  if (r.how === 'splitpick') return `${names} <span class="small muted">· split by you</span>`;
   return r.how === 'date' ? `${names} <span class="small muted">· by date</span>` : r.how === 'split' ? `${names} <span class="small muted">· split</span>` : names;
 }
 
@@ -272,8 +288,8 @@ function exportPL(asExcel) {
 
 // ---------- dialogs ----------
 const dlg = $('#dlg');
-function openDialog(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
-function closeDialog() { if (dlg.open) dlg.close(); dlg.innerHTML = ''; }
+function openDialog(html, wide) { dlg.classList.toggle('wide', Boolean(wide)); dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
+function closeDialog() { if (dlg.open) dlg.close(); dlg.innerHTML = ''; dlg.classList.remove('wide'); }
 
 function jobForm(job) {
   const j = job || { name: '', client: '', price: 0, start: JB.todayISO(), end: '', done: false, notes: '' };
@@ -291,8 +307,9 @@ function jobForm(job) {
       <button type="button" class="btn" data-act="close-dlg">Cancel</button><button class="btn primary">Save job</button></div></form>`);
 }
 
-function assignOptions(selected) {
+function assignOptions(selected, withSplit) {
   return `<option value="auto" ${selected === 'auto' ? 'selected' : ''}>Not sure — match by date</option>
+    ${withSplit ? `<option value="split" ${selected === 'split' ? 'selected' : ''}>Split between jobs…</option>` : ''}
     <option value="general" ${selected === 'general' ? 'selected' : ''}>General expense — spread across all jobs</option>
     ${sortedJobs().map((j) => `<option value="${esc(j.id)}" ${selected === j.id ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}`;
 }
@@ -305,11 +322,16 @@ function costForm(kind, cost, presetJob) {
     <h2>${cost ? 'Edit' : 'Add'} ${isPay ? 'payroll' : 'receipt / expense'}</h2>
     <div class="grid2"><div><label>Date</label><input type="date" name="date" value="${esc(c.date)}" required></div>
       <div><label>${isPay ? 'Total cost to you' : 'Amount'}</label><input type="text" name="amount" inputmode="decimal" value="${dollarsInput(c.amount)}" required placeholder="$0.00"></div></div>
-    ${isPay ? `<label>Employee</label><input type="text" name="who" value="${esc(c.who)}" required placeholder="Who was paid?">
+    ${isPay ? `<label>Employee</label><input type="text" name="who" value="${esc(c.who)}" list="pastPeople" required placeholder="Who was paid?">
       <p class="hint">Include wages plus any payroll taxes you pay, so the job shows its full cost.</p>`
-      : `<label>What was it?</label><input type="text" name="desc" value="${esc(c.desc)}" required placeholder="e.g. Home Depot — lumber" autofocus>
+      : `<label>What was it?</label><input type="text" name="desc" value="${esc(c.desc)}" list="pastDescs" required placeholder="e.g. Home Depot — lumber" autofocus>
+      <div class="hint" data-fill-hint></div>
       <label>Category</label><select name="category">${cats}</select>`}
-    <label>Which job is it for?</label><select name="assign">${assignOptions(c.assign)}</select>
+    <label>Which job is it for?</label><select name="assign">${assignOptions(c.assign, true)}</select>
+    <div data-splits ${c.assign === 'split' ? '' : 'hidden'}>
+      <div data-split-rows>${(c.splits && c.splits.length ? c.splits : defaultSplitRows()).map((sp) => splitRowHtml(sp.target, sp.cents)).join('')}</div>
+      <div class="row"><button type="button" class="btn small" data-act="split-add">+ Add another</button><button type="button" class="btn small" data-act="split-even">Split evenly</button><span class="small muted" data-split-left></span></div>
+    </div>
     <div class="hint" data-hint></div>
     <label>${isPay ? 'Pay stub / paperwork photos' : 'Receipt photos'} <span class="opt">(optional)</span></label>
     <div class="thumbs" data-thumbs></div>
@@ -333,6 +355,9 @@ function updateCostHint() {
   const date = f.elements.date.value;
   const assign = f.elements.assign.value;
   const hint = $('[data-hint]', f);
+  const splits = $('[data-splits]', f);
+  if (splits) splits.hidden = assign !== 'split';
+  if (assign === 'split') { hint.textContent = ''; updateSplitLeft(f); return; }
   if (assign === 'general') {
     hint.textContent = state.settings.allocate === 'even' ? 'Shared equally between all jobs finished that year.' : 'Shared across all jobs finished that year, based on what you charged for each.';
   } else if (assign !== 'auto') hint.textContent = '';
@@ -349,6 +374,7 @@ function settingsDialog() {
   const last = state.settings.lastBackup ? niceDate(state.settings.lastBackup) : 'never';
   openDialog(`<form data-form="settings"><h2>Settings &amp; backup</h2>
     <label>Business name <span class="opt">(shown on your Profit &amp; Loss)</span></label><input type="text" name="businessName" value="${esc(state.settings.businessName)}">
+    <label>Address, phone, email <span class="opt">(shown on estimates and invoices)</span></label><textarea name="businessContact" rows="3">${esc(state.settings.businessContact)}</textarea>
     <label>Spread general expenses (gas, insurance…) across jobs</label>
     <select name="allocate"><option value="price" ${state.settings.allocate === 'price' ? 'selected' : ''}>By what you charged — bigger jobs carry more</option>
       <option value="even" ${state.settings.allocate === 'even' ? 'selected' : ''}>Evenly — every job carries the same</option></select>
@@ -365,18 +391,32 @@ function settingsDialog() {
 // ---------- actions ----------
 function formError(form, msg) { $('[data-err]', form).textContent = msg; }
 
-function saveJob(form) {
-  const f = form.elements;
+function parseJobFields(f, id) {
   const price = JB.parseMoney(f.price.value);
   const start = JB.parseDate(f.start.value);
   const end = f.end.value ? JB.parseDate(f.end.value) : '';
-  if (price == null || price < 0) return formError(form, 'Enter the price you charge the client.');
-  if (!start) return formError(form, 'Pick a start date.');
-  if (end && end < start) return formError(form, 'The end date is before the start date.');
-  const id = form.dataset.id;
-  const next = { id: id || JB.makeId(), name: f.name.value.trim(), client: f.client.value.trim(), price, start, end, done: f.done.checked, notes: f.notes.value };
-  const prev = id ? state.jobs.find((j) => j.id === id) : null;
-  commit({ ...state, jobs: id ? state.jobs.map((j) => (j.id === id ? next : j)) : [...state.jobs, next] }, changeEntries('job', prev, next));
+  if (price == null || price < 0) return { error: 'Enter the price you charge the client.' };
+  if (!start) return { error: 'Pick a start date.' };
+  if (end && end < start) return { error: 'The end date is before the start date.' };
+  return {
+    value: {
+      id: id || JB.makeId(), name: f.name.value.trim(), client: f.client ? f.client.value.trim() : '', price, start, end,
+      done: f.done ? f.done.checked : false, notes: f.notes ? f.notes.value : '',
+    },
+  };
+}
+
+// Adds or replaces one job, cost or payment and records it in the change log.
+function saveRecord(key, kind, record) {
+  const prev = state[key].find((r) => r.id === record.id) || null;
+  const list = prev ? state[key].map((r) => (r.id === record.id ? record : r)) : [...state[key], record];
+  commit({ ...state, [key]: list }, changeEntries(kind, prev, record));
+}
+
+function saveJob(form) {
+  const parsed = parseJobFields(form.elements, form.dataset.id);
+  if (parsed.error) return formError(form, parsed.error);
+  saveRecord('jobs', 'job', parsed.value);
   closeDialog();
   toast('Job saved.');
 }
@@ -397,63 +437,75 @@ function paymentForm(payment, presetJob) {
       <button type="button" class="btn" data-act="close-dlg">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
 
-function savePayment(form) {
-  const f = form.elements;
+function parsePaymentFields(f, id) {
   const amount = JB.parseMoney(f.amount.value);
   const date = JB.parseDate(f.date.value);
-  if (!date) return formError(form, 'Pick the date you received it.');
-  if (amount == null || amount === 0) return formError(form, 'Enter an amount.');
-  if (!f.jobId.value) return formError(form, 'Choose which job it is for.');
-  const id = form.dataset.id;
-  const next = { id: id || JB.makeId(), jobId: f.jobId.value, date, amount, note: f.note.value.trim() };
-  const prev = id ? state.payments.find((p) => p.id === id) : null;
-  commit({ ...state, payments: id ? state.payments.map((p) => (p.id === id ? next : p)) : [...state.payments, next] }, changeEntries('payment', prev, next));
+  if (!date) return { error: 'Pick the date you received it.' };
+  if (amount == null || amount === 0) return { error: 'Enter an amount.' };
+  if (!f.jobId.value) return { error: 'Choose which job it is for.' };
+  return { value: { id: id || JB.makeId(), jobId: f.jobId.value, date, amount, note: f.note.value.trim() } };
+}
+
+function savePayment(form) {
+  const parsed = parsePaymentFields(form.elements, form.dataset.id);
+  if (parsed.error) return formError(form, parsed.error);
+  saveRecord('payments', 'payment', parsed.value);
   closeDialog();
   toast('Payment saved.');
 }
 
-async function saveCost(form) {
-  const f = form.elements;
-  const kind = form.dataset.kind;
+function parseCostFields(f, kind, id, photos, splits) {
   const amount = JB.parseMoney(f.amount.value);
   const date = JB.parseDate(f.date.value);
-  if (!date) return formError(form, 'Pick a date.');
-  if (amount == null || amount === 0) return formError(form, 'Enter an amount.');
-  const id = form.dataset.id;
-  const photos = draft.photos.map((p) => p.id);
-  const base = { id: id || JB.makeId(), kind, date, amount, assign: f.assign.value, photos };
-  const next = kind === 'payroll'
-    ? { ...base, desc: '', who: f.who.value.trim(), category: 'Payroll' }
-    : { ...base, desc: f.desc.value.trim(), who: '', category: f.category.value };
+  if (!date) return { error: 'Pick a date.' };
+  if (amount == null || amount === 0) return { error: 'Enter an amount.' };
+  const base = { id: id || JB.makeId(), kind, date, amount, assign: f.assign.value, splits: splits || [], cleared: false, photos };
+  return {
+    value: kind === 'payroll'
+      ? { ...base, desc: '', who: f.who.value.trim(), category: 'Payroll' }
+      : { ...base, desc: f.desc.value.trim(), who: '', category: f.category.value },
+  };
+}
+
+async function saveCost(form) {
+  let splits = [];
+  if (form.elements.assign.value === 'split') {
+    const read = readSplits(form);
+    if (read.error) return formError(form, read.error);
+    splits = read.splits;
+  }
+  const parsed = parseCostFields(form.elements, form.dataset.kind, form.dataset.id, draft.photos.map((p) => p.id), splits);
+  if (parsed.error) return formError(form, parsed.error);
   try {
     await Promise.all(draft.photos.filter((p) => p.isNew).map((p) => putPhoto(p.id, p.url)));
   } catch (e) {
     return formError(form, 'Your browser could not store the photos (it may be out of space). Remove a photo or free up space, then save again.');
   }
   deletePhotos(draft.removed);
-  const prev = id ? state.costs.find((c) => c.id === id) : null;
-  commit({ ...state, costs: id ? state.costs.map((c) => (c.id === id ? next : c)) : [...state.costs, next] }, changeEntries('cost', prev, next));
+  const prev = state.costs.find((c) => c.id === parsed.value.id);
+  saveRecord('costs', 'cost', prev ? { ...parsed.value, cleared: prev.cleared } : parsed.value);
   closeDialog();
   toast('Saved.');
 }
 
 function saveSettings(form) {
-  const settings = { ...state.settings, businessName: form.elements.businessName.value.trim(), allocate: form.elements.allocate.value };
+  const settings = { ...state.settings, businessName: form.elements.businessName.value.trim(), businessContact: form.elements.businessContact.value, allocate: form.elements.allocate.value };
   const changes = [];
   if (settings.businessName !== state.settings.businessName) changes.push(`business name "${state.settings.businessName}" → "${settings.businessName}"`);
+  if (settings.businessContact !== state.settings.businessContact) changes.push('business contact details');
   if (settings.allocate !== state.settings.allocate) changes.push(`general expenses spread ${state.settings.allocate} → ${settings.allocate}`);
   commit({ ...state, settings }, changes.length ? [logIt('changed', 'settings', changes.join('; '))] : []);
   closeDialog();
 }
 
-async function backup() {
+async function backup(options) {
   const stamped = { ...state, settings: { ...state.settings, lastBackup: JB.todayISO() } };
   const ids = state.costs.flatMap((c) => c.photos);
   const urls = await Promise.all(ids.map(getPhoto));
   const photoData = Object.fromEntries(ids.map((id, i) => [id, urls[i]]).filter(([, url]) => url));
   download(`job-books-backup-${JB.todayISO()}.json`, JSON.stringify({ ...stamped, photoData }), 'application/json');
   setState(stamped);
-  settingsDialog();
+  if (!(options && options.quiet)) settingsDialog();
 }
 
 function restore(file) {

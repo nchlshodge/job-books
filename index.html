@@ -92,6 +92,38 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .statement .total td { font-weight: 700; border-top: 1px solid var(--ink); }
 .statement .net td { font-weight: 800; font-size: 18px; border-top: 2px solid var(--ink); padding-top: 8px; }
 .statement .indent td:first-child { padding-left: 22px; }
+.dots { display: flex; gap: 6px; margin: 8px 0 14px; }
+.dot { flex: 1; height: 5px; border-radius: 99px; background: var(--line); }
+.dot.on { background: var(--brand); }
+.checklist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.checklist li { display: flex; gap: 8px; align-items: baseline; }
+dialog form p { margin: 8px 0; }
+[hidden] { display: none !important; }
+.quick { display: grid; grid-template-columns: 8.5rem minmax(8rem, 1fr) 7rem 9.5rem 10.5rem auto; gap: 8px; align-items: center; padding: 10px; background: var(--brand-soft); border-radius: 8px; margin-bottom: 12px; }
+.quick.pay { grid-template-columns: 8.5rem 1fr 7rem minmax(8rem, 1fr) auto; }
+.quick input, .quick select { background: var(--card); }
+.split-row { display: grid; grid-template-columns: 1fr 7rem auto; gap: 8px; margin-bottom: 6px; align-items: center; }
+.lines-row { display: grid; grid-template-columns: 1fr 4rem 6.5rem 6rem auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+.lines-row .lt { text-align: right; font-variant-numeric: tabular-nums; }
+.pill.sent, .pill.accepted { background: var(--good-soft); color: var(--good); }
+.pill.draft { background: var(--line); color: var(--muted); }
+.pill.declined { background: var(--bad-soft); color: var(--bad); }
+.callout { border-left: 4px solid var(--warn); background: var(--warn-soft); color: var(--ink); padding: 10px 12px; border-radius: 6px; margin: 8px 0; }
+.callout.info { border-left-color: var(--brand); background: var(--brand-soft); }
+.callout strong { display: block; }
+.bigfigure { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
+#printdoc { display: none; }
+dialog.wide { width: min(760px, calc(100vw - 24px)); }
+#printdoc table { border-collapse: collapse; }
+#printdoc th, #printdoc td { border-bottom: 1px solid #999; padding: 6px; text-align: left; }
+#printdoc .num { text-align: right; }
+#printdoc table { width: 100%; }
+#printdoc h1 { margin: 0 0 4px; }
+@media (max-width: 760px) { .quick, .quick.pay { grid-template-columns: 1fr 1fr; } .lines-row { grid-template-columns: 1fr 4rem 6rem auto; } .lines-row .lt { display: none; } }
+@media print {
+  body.printing-doc .wrap, body.printing-doc dialog, body.printing-doc .toast { display: none !important; }
+  body.printing-doc #printdoc { display: block !important; padding: 24px; color: #000; background: #fff; }
+}
 .thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
 .thumb { position: relative; width: 84px; height: 84px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
 .thumb img { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; display: block; }
@@ -112,19 +144,32 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
   <header class="top">
     <div class="brand">Job Books<small id="bizname"></small></div>
     <nav class="tabs" id="tabs" aria-label="Sections"></nav>
+    <button class="btn small" data-act="wizard">Guide</button>
     <button class="btn small" data-act="settings">Settings &amp; backup</button>
   </header>
   <main id="view"></main>
 </div>
 <dialog id="dlg"></dialog>
+<div id="lists" hidden></div>
+<div id="printdoc" aria-hidden="true"></div>
 <dialog id="lightbox" aria-label="Receipt photo"><img alt="Receipt photo"></dialog>
 <script src="engine.js"></script>
+<script src="engine-banking.js"></script>
+<script src="engine-docs.js"></script>
+<script src="engine-tax.js"></script>
+<script src="tax-rules.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
 <script src="photos.js"></script>
 <script src="app.js"></script>
+<script src="entry.js"></script>
 <script src="import.js"></script>
+<script src="bank.js"></script>
 <script src="accountant.js"></script>
+<script src="wizard.js"></script>
+<script src="recurring.js"></script>
+<script src="docs.js"></script>
+<script src="planner.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>
